@@ -130,9 +130,10 @@
                     <h2 class="text-xl font-bold text-[#002B49]">2. Seleccione Bloque Horario</h2>
                     <p id="resumen-paso-2" class="text-sm text-gray-600 font-medium"></p>
                 </div>
-                <div class="flex items-center gap-3 text-xs">
+                <div class="flex flex-wrap items-center gap-3 text-xs">
                     <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-emerald-500 inline-block"></span> Disponible</span>
                     <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-red-500 inline-block"></span> Ocupado</span>
+                    <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-gray-400 inline-block"></span> No disponible</span>
                     <span class="flex items-center gap-1"><span class="w-3 h-3 rounded-full bg-[#002B49] inline-block"></span> Seleccionado</span>
                 </div>
             </div>
@@ -144,7 +145,7 @@
             <div id="slots-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 my-6"></div>
 
             <div class="bg-blue-50 border-l-4 border-[#002B49] p-3 text-xs text-gray-700 mb-6">
-                <strong>Norma de uso:</strong> Máximo 1 bloque por solicitud. Tolerancia de atraso de <strong>10 minutos</strong> en mesón de recepción antes de liberar la sala.
+                <strong>Norma de uso:</strong> Las reservas requieren al menos <strong>30 minutos de anticipación</strong>. Máximo 1 bloque por solicitud y tolerancia de atraso de <strong>10 minutos</strong> en mesón de recepción.
             </div>
 
             <div class="flex justify-between">
@@ -313,15 +314,48 @@
             "14:00 - 15:00", "15:00 - 16:00", "16:00 - 17:00", "17:00 - 18:00"
         ];
 
+        const MARGEN_MINIMO_MINUTOS = 30;
         let state = { salaId: null, salaNombre: '', fecha: '', bloque: '' };
         let isAdmin = false;
+
+        // Obtiene la fecha (YYYY-MM-DD) y los minutos transcurridos del día en hora oficial de Chile
+        function getChileNow() {
+            const now = new Date();
+            const fechaChile = now.toLocaleDateString('en-CA', { timeZone: 'America/Santiago' });
+            const parts = new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'America/Santiago',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false
+            }).formatToParts(now);
+
+            const hora = parseInt(parts.find(p => p.type === 'hour').value, 10);
+            const minuto = parseInt(parts.find(p => p.type === 'minute').value, 10);
+            return {
+                fecha: fechaChile,
+                minutosDelDia: hora * 60 + minuto
+            };
+        }
+
+        // Verifica si un bloque ya pasó o si faltan menos de 30 minutos para su inicio
+        function esBloqueExpirado(fechaSeleccionada, bloqueStr) {
+            const ahora = getChileNow();
+            if (fechaSeleccionada < ahora.fecha) return true;
+            if (fechaSeleccionada > ahora.fecha) return false;
+
+            // Extraer hora de inicio del bloque (ej. "15:00 - 16:00" -> 15 * 60 + 0 = 900)
+            const [horaInicio, minInicio] = bloqueStr.split(' - ')[0].split(':').map(Number);
+            const minutosInicioBloque = horaInicio * 60 + minInicio;
+
+            return (minutosInicioBloque - ahora.minutosDelDia) < MARGEN_MINIMO_MINUTOS;
+        }
 
         // Inicialización
         window.onload = () => {
             if (SUPABASE_URL.includes('PEGA_AQUI')) {
                 document.getElementById('config-warning').classList.remove('hidden');
             }
-            const hoy = new Date().toLocaleDateString('en-CA');
+            const hoy = getChileNow().fecha;
             const inputFecha = document.getElementById('input-fecha');
             inputFecha.min = hoy;
             inputFecha.value = hoy;
@@ -368,6 +402,11 @@
         }
 
         async function goToStep2() {
+            const hoy = getChileNow().fecha;
+            if (state.fecha < hoy) {
+                alert('No es posible seleccionar una fecha anterior a hoy.');
+                return;
+            }
             const dayOfWeek = new Date(state.fecha + 'T00:00:00').getDay();
             if (dayOfWeek === 0 || dayOfWeek === 6) {
                 alert('Hub Providencia atiende reservas de salas únicamente de lunes a viernes.');
@@ -401,16 +440,22 @@
 
             BLOQUES.forEach(bloque => {
                 const isBusy = ocupados.includes(bloque);
+                const isExpired = esBloqueExpirado(state.fecha, bloque);
+                const isDisabled = isBusy || isExpired;
+
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.disabled = isBusy;
-                btn.className = isBusy
-                    ? 'p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold cursor-not-allowed flex flex-col items-center'
-                    : 'slot-btn p-3 rounded-lg border-2 border-emerald-500 bg-emerald-50/50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold transition flex flex-col items-center';
-                
-                btn.innerHTML = `<span>${bloque}</span><span class="text-[10px] mt-1 uppercase">${isBusy ? 'Ocupado' : 'Disponible'}</span>`;
-                
-                if (!isBusy) {
+                btn.disabled = isDisabled;
+
+                if (isBusy) {
+                    btn.className = 'p-3 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs font-semibold cursor-not-allowed flex flex-col items-center';
+                    btn.innerHTML = `<span>${bloque}</span><span class="text-[10px] mt-1 uppercase">Ocupado</span>`;
+                } else if (isExpired) {
+                    btn.className = 'p-3 rounded-lg border border-gray-300 bg-gray-100 text-gray-400 text-xs font-semibold cursor-not-allowed flex flex-col items-center';
+                    btn.innerHTML = `<span>${bloque}</span><span class="text-[10px] mt-1 uppercase">No disponible</span>`;
+                } else {
+                    btn.className = 'slot-btn p-3 rounded-lg border-2 border-emerald-500 bg-emerald-50/50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold transition flex flex-col items-center';
+                    btn.innerHTML = `<span>${bloque}</span><span class="text-[10px] mt-1 uppercase">Disponible</span>`;
                     btn.onclick = () => {
                         document.querySelectorAll('.slot-btn').forEach(b => {
                             b.classList.remove('bg-[#002B49]', 'text-white', 'border-[#002B49]');
@@ -455,6 +500,14 @@
 
         async function submitReserva(e) {
             e.preventDefault();
+
+            // Revalidar regla de 30 minutos antes de enviar a Supabase
+            if (esBloqueExpirado(state.fecha, state.bloque)) {
+                alert('⚠️ El tiempo mínimo de anticipación (30 minutos) para este bloque ha expirado. Por favor seleccione un horario posterior.');
+                goToStep2();
+                return;
+            }
+
             const rut = document.getElementById('input-rut').value;
             const rutError = document.getElementById('rut-error');
             
